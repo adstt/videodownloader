@@ -1,0 +1,37 @@
+services:
+  bot:
+    build: .
+    command: python -m app.main
+    env_file: .env
+    depends_on:
+      - postgres
+      - redis
+    volumes:
+      - downloads:/tmp/video_bot_downloads
+    restart: unless-stopped
+
+  worker:
+    build: .
+    command: python -m app.worker.main
+    env_file: .env
+    depends_on:
+      - postgres
+      - redis
+    volumes:
+      - downloads:/tmp/video_bot_downloads
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16
+    env_file: .env
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  downloads:
