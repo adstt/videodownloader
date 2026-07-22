@@ -1,7 +1,7 @@
 import asyncio
 import logging
 
-from aiogram import Bot, Dispatcher
+from aiogram import Dispatcher
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand
 
@@ -9,6 +9,7 @@ from app.bot import messages
 from app.bot.router import router
 from app.config import get_settings
 from app.logging_config import setup_logging
+from app.services.telegram_client import create_bot
 
 logger = logging.getLogger(__name__)
 
@@ -16,7 +17,7 @@ logger = logging.getLogger(__name__)
 async def main() -> None:
     settings = get_settings()
     setup_logging(settings.log_level)
-    bot = Bot(token=settings.bot_token)
+    bot = create_bot(settings)
     dispatcher = Dispatcher(storage=MemoryStorage())
     dispatcher.include_router(router)
     await bot.set_my_commands(

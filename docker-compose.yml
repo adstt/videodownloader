@@ -1,4 +1,15 @@
 services:
+  telegram-bot-api:
+    image: aiogram/telegram-bot-api:latest
+    env_file: .env
+    command: ["--local"]
+    volumes:
+      - telegram_bot_api_data:/var/lib/telegram-bot-api
+      - telegram_bot_api_temp:/tmp/telegram-bot-api
+    restart: unless-stopped
+    profiles:
+      - local-api
+
   bot:
     build: .
     command: python -m app.main
@@ -35,3 +46,5 @@ services:
 volumes:
   postgres_data:
   downloads:
+  telegram_bot_api_data:
+  telegram_bot_api_temp:

@@ -45,30 +45,76 @@ def classify_download_failure(
             "too_large",
         )
 
-    if _contains(error, "private", "login required", "sign in", "cookies", "authentication"):
-        return FailureNotice("This video appears to be private or requires login.", "private_or_login_required")
-    if error == "live_stream_unsupported" or _contains(error, "livestream", "live stream", "currently live"):
+    if _contains(error, "age-restricted", "age restricted", "confirm your age"):
+        return FailureNotice("This video is age-restricted and cannot be downloaded by this bot.", "age_restricted")
+    if _contains(
+        error,
+        "private",
+        "login required",
+        "sign in",
+        "cookies",
+        "authentication",
+        "registered users",
+        "empty media response",
+        "not a bot",
+    ):
+        return FailureNotice("This video appears to be private, restricted, or requires login.", "private_or_login_required")
+    if error == "live_stream_unsupported" or _contains(
+        error,
+        "livestream",
+        "live stream",
+        "currently live",
+        "not currently live",
+        "[kick:live]",
+    ):
         return FailureNotice("Live streams are not supported yet. Please send a finished VOD or clip.", "live_stream_unsupported")
-    if _contains(error, "copyright", "removed", "unavailable", "not available", "has been deleted"):
+    if _contains(
+        error,
+        "copyright",
+        "removed",
+        "unavailable",
+        "not available",
+        "has been deleted",
+        "http error 404",
+        "not found",
+    ):
         return FailureNotice("This video is unavailable or has been removed.", "video_unavailable")
-    if _contains(error, "unsupported url", "no suitable extractor", "not a valid url"):
+    if _contains(error, "unsupported url", "no suitable extractor", "not a valid url", "/photo/"):
         return FailureNotice("This link is not supported by the downloader.", "unsupported_by_downloader")
-    if _contains(error, "no video formats", "requested format is not available", "format is not available"):
-        return FailureNotice("No downloadable video format was available for this link.", "no_downloadable_format")
+    if _contains(
+        error,
+        "no video formats",
+        "requested format is not available",
+        "format is not available",
+        "no video could be found",
+        "video #1 is unavailable",
+    ):
+        return FailureNotice("No downloadable video was available for this link.", "no_downloadable_format")
     if _contains(error, "geo", "not available in your country", "blocked in your country"):
         return FailureNotice("This video is region-restricted and cannot be downloaded from the bot server.", "region_restricted")
-    if _contains(error, "age-restricted", "age restricted"):
-        return FailureNotice("This video is age-restricted and cannot be downloaded by this bot.", "age_restricted")
     if _contains(error, "too many requests", "http error 429", "rate-limit", "rate limit"):
         return FailureNotice("The video platform is rate-limiting downloads right now. Please try again later.", "rate_limited")
     if _contains(error, "http error 403", "forbidden"):
         return FailureNotice("The video platform blocked access to this file. Please try another link.", "platform_blocked_access")
-    if _contains(error, "timed out", "timeout", "temporary failure", "connection reset", "network is unreachable"):
+    if _contains(
+        error,
+        "timed out",
+        "timeout",
+        "temporary failure",
+        "connection reset",
+        "connectionerror",
+        "connection aborted",
+        "network is unreachable",
+        "name or service not known",
+        "temporary failure in name resolution",
+        "remote end closed connection",
+    ):
         return FailureNotice("The download failed because of a temporary network problem. Please try again later.", "network_error")
 
     if _contains(
         error,
         "downloaded_file_missing",
+        "gallery_dl_timeout",
         "ffmpeg",
         "postprocess",
         "post-process",

@@ -39,6 +39,13 @@ def test_valid_tiktok_url() -> None:
     assert result.domain == "vm.tiktok.com"
 
 
+def test_valid_tiktok_photo_url() -> None:
+    result = validate_url("https://www.tiktok.com/@alice/photo/7641239297982598422", ALLOWED)
+    assert result.is_valid
+    assert result.domain == "tiktok.com"
+    assert result.url == "https://tiktok.com/@alice/photo/7641239297982598422"
+
+
 def test_valid_kick_url() -> None:
     result = validate_url("https://kick.com/example/videos/abc123", ALLOWED)
     assert result.is_valid

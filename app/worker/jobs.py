@@ -1,8 +1,6 @@
 import logging
 from datetime import UTC, datetime
 
-from aiogram import Bot
-
 from app.bot import messages
 from app.config import get_settings
 from app.db.models import JobStatus, UsageEventType
@@ -11,9 +9,24 @@ from app.db.session import AsyncSessionMaker
 from app.services.cleanup import cleanup_path
 from app.services.downloader import download_video
 from app.services.failure_classifier import FailureNotice, classify_download_failure
-from app.services.telegram_sender import notify_admin, send_download_result, send_failure_message
+from app.services.telegram_client import create_bot
+from app.services.telegram_sender import notify_admin, send_download_results, send_failure_message
 
 logger = logging.getLogger(__name__)
+
+
+async def _safe_send_failure_message(bot, chat_id: int, text: str, *, job_id: str) -> None:
+    try:
+        await send_failure_message(bot, chat_id, text)
+    except Exception:
+        logger.exception("failure_message_send_failed", extra={"job_id": job_id, "chat_id": chat_id})
+
+
+async def _safe_notify_admin(bot, admin_chat_id: int | None, text: str, *, job_id: str) -> None:
+    try:
+        await notify_admin(bot, admin_chat_id, text)
+    except Exception:
+        logger.exception("admin_notification_send_failed", extra={"job_id": job_id})
 
 
 def _technical_failure_admin_message(*, job, notice: FailureNotice, error_message: str | None) -> str:
@@ -37,7 +50,7 @@ def _technical_failure_admin_message(*, job, notice: FailureNotice, error_messag
 
 async def process_download_job(ctx: dict, download_job_id: str) -> None:
     settings = get_settings()
-    bot = Bot(token=settings.bot_token)
+    bot = create_bot(settings)
     file_path: str | None = None
     try:
         async with AsyncSessionMaker() as session:
@@ -64,7 +77,12 @@ async def process_download_job(ctx: dict, download_job_id: str) -> None:
             job.error_message = result.error_message
 
             if result.success and result.file_path:
-                await send_download_result(bot, job.telegram_chat_id, result.file_path, result.file_name)
+                await send_download_results(
+                    bot,
+                    job.telegram_chat_id,
+                    result.file_paths or (result.file_path,),
+                    result.file_name,
+                )
                 job.status = JobStatus.COMPLETED.value
                 job.completed_at = datetime.now(UTC)
                 await add_usage_event(
@@ -83,12 +101,13 @@ async def process_download_job(ctx: dict, download_job_id: str) -> None:
                     file_size_bytes=result.file_size_bytes,
                     settings=settings,
                 )
-                await send_failure_message(bot, job.telegram_chat_id, notice.user_message)
+                await _safe_send_failure_message(bot, job.telegram_chat_id, notice.user_message, job_id=str(job.id))
                 if notice.is_technical:
-                    await notify_admin(
+                    await _safe_notify_admin(
                         bot,
                         settings.admin_chat_id,
                         _technical_failure_admin_message(job=job, notice=notice, error_message=result.error_message),
+                        job_id=str(job.id),
                     )
                 await add_usage_event(
                     session,
@@ -117,7 +136,12 @@ async def process_download_job(ctx: dict, download_job_id: str) -> None:
                     "worker_exception",
                     True,
                 )
-                await notify_admin(bot, settings.admin_chat_id, _technical_failure_admin_message(job=job, notice=notice, error_message=str(exc)))
+                await _safe_notify_admin(
+                    bot,
+                    settings.admin_chat_id,
+                    _technical_failure_admin_message(job=job, notice=notice, error_message=str(exc)),
+                    job_id=str(job.id),
+                )
                 await add_usage_event(
                     session,
                     user_id=job.user_id,
@@ -125,7 +149,7 @@ async def process_download_job(ctx: dict, download_job_id: str) -> None:
                     metadata={"job_id": str(job.id), "reason": notice.reason, "technical": True, "error": str(exc)},
                 )
                 await session.commit()
-                await send_failure_message(bot, job.telegram_chat_id, notice.user_message)
+                await _safe_send_failure_message(bot, job.telegram_chat_id, notice.user_message, job_id=str(job.id))
     finally:
         cleanup_path(file_path or settings.download_dir / download_job_id)
         await bot.session.close()

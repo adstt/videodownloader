@@ -20,6 +20,7 @@ class JobStatus(StrEnum):
 
 
 class UsageEventType(StrEnum):
+    BOT_ACCESSED = "bot_accessed"
     DOWNLOAD_REQUESTED = "download_requested"
     DOWNLOAD_COMPLETED = "download_completed"
     DOWNLOAD_FAILED = "download_failed"

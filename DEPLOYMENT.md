@@ -85,7 +85,45 @@ After changing code locally:
 bash scripts/deploy_to_lightsail.sh ubuntu YOUR_LIGHTSAIL_IP
 ```
 
-## 8. Back Up PostgreSQL
+## 8. Enable Larger Uploads With Local Telegram Bot API
+
+Only do this after getting `api_id` and `api_hash` from `https://my.telegram.org`.
+
+1. Edit local `.env` and add:
+
+```bash
+COMPOSE_PROFILES=local-api
+TELEGRAM_API_ID=your_api_id
+TELEGRAM_API_HASH=your_api_hash
+TELEGRAM_API_BASE_URL=http://telegram-bot-api:8081
+TELEGRAM_API_IS_LOCAL=true
+MAX_FILE_MB=500
+TELEGRAM_REQUEST_TIMEOUT_SECONDS=120
+REDIS_ENQUEUE_RETRIES=3
+STALE_JOB_MINUTES=60
+```
+
+2. Deploy once so the local API server is present:
+
+```bash
+bash scripts/deploy_to_lightsail.sh ubuntu YOUR_LIGHTSAIL_IP
+```
+
+3. Run the one-time logout from the public Telegram Bot API:
+
+```bash
+ssh ubuntu@YOUR_LIGHTSAIL_IP 'cd ~/videodownloader && docker compose run --rm bot python scripts/telegram_logout.py'
+```
+
+4. Restart the bot and worker:
+
+```bash
+ssh ubuntu@YOUR_LIGHTSAIL_IP 'cd ~/videodownloader && docker compose up -d'
+```
+
+Start with `MAX_FILE_MB=250` or `500`. Increase later only if disk, CPU, memory, and bandwidth look healthy.
+
+## 9. Back Up PostgreSQL
 
 Create a compressed backup on the server:
 
@@ -99,7 +137,7 @@ Copy backups off the server regularly:
 scp ubuntu@YOUR_LIGHTSAIL_IP:~/videodownloader/video_bot_backup_*.sql.gz .
 ```
 
-## 9. Useful Commands
+## 10. Useful Commands
 
 ```bash
 ssh ubuntu@YOUR_LIGHTSAIL_IP 'cd ~/videodownloader && docker compose ps'
@@ -114,6 +152,7 @@ ssh ubuntu@YOUR_LIGHTSAIL_IP 'cd ~/videodownloader && docker compose up -d --bui
 - Keep `.env` private.
 - The server does not need a domain while using polling.
 - `docker-compose.yml` intentionally does not publish PostgreSQL or Redis ports to the internet.
+- Local Telegram Bot API runs only on the internal Docker network unless you explicitly publish ports.
 - Periodically rebuild to pick up `yt-dlp` updates:
 
 ```bash

@@ -1,6 +1,6 @@
-# Telegram Video Downloader Bot
+# Telegram Media Downloader Bot
 
-Production-oriented MVP Telegram bot that accepts supported YouTube, Instagram, TikTok, Kick, and X links, queues a background download with `yt-dlp`, and sends the video back through Telegram when it fits the configured limit.
+Production-oriented MVP Telegram bot that accepts supported YouTube, Instagram, TikTok, Kick, and X links, queues a background download, and sends videos, photos, posts, or stories back through Telegram when they fit the configured limits.
 
 ## Acceptable Use
 
@@ -34,8 +34,42 @@ Edit `.env` and set:
 - Limits such as `MAX_FILE_MB`, `MAX_DURATION_SECONDS`, and `DAILY_FREE_DOWNLOAD_LIMIT`
 - Abuse controls such as `MAX_ACTIVE_JOBS_PER_USER`, `FAILURE_COOLDOWN_THRESHOLD`, and `FAILURE_COOLDOWN_WINDOW_MINUTES`
 - `SUPPORTED_DOMAINS` if the allowlist needs to change
+- Optional local Telegram Bot API values if you need uploads above the standard Bot API limit
+- Resiliency knobs such as `TELEGRAM_REQUEST_TIMEOUT_SECONDS`, `REDIS_ENQUEUE_RETRIES`, `STALE_JOB_MINUTES`, and `YTDLP_RETRIES`
+- Photo/story controls such as `MAX_MEDIA_ITEMS` and `GALLERY_DL_TIMEOUT_SECONDS`
 
 Never commit `.env`.
+
+## Optional: Local Telegram Bot API
+
+The default Telegram Bot API is safest for small files, so the app defaults to `MAX_FILE_MB=49`.
+To send larger files, run a local Telegram Bot API server and point the bot at it.
+
+1. Get `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` from `https://my.telegram.org`.
+2. Add these values to `.env`:
+
+```bash
+COMPOSE_PROFILES=local-api
+TELEGRAM_API_ID=your_api_id
+TELEGRAM_API_HASH=your_api_hash
+TELEGRAM_API_BASE_URL=http://telegram-bot-api:8081
+TELEGRAM_API_IS_LOCAL=true
+MAX_FILE_MB=500
+```
+
+3. Before the first switch from `https://api.telegram.org`, run:
+
+```bash
+docker compose run --rm bot python scripts/telegram_logout.py
+```
+
+4. Restart:
+
+```bash
+docker compose up -d --build
+```
+
+Start with `MAX_FILE_MB=250` or `500`, not `2000`, until server load and abuse controls are proven stable.
 
 ## Start Locally
 
@@ -107,13 +141,16 @@ Admin:
 - The bot validates incoming messages with a configurable domain allowlist.
 - Valid requests create `download_jobs` and `usage_events` rows in PostgreSQL.
 - Jobs are enqueued in Redis using `arq`.
-- The worker downloads via `yt-dlp`, enforces duration and size limits, uploads with the Telegram Bot API, records success/failure, and removes temporary files.
+- The worker downloads videos via `yt-dlp` and photo/story media via `gallery-dl`, enforces duration, file-size, and batch limits, uploads with Telegram retry/fallback handling, records success/failure, and removes temporary files.
 - Per-user active job caps and failure-based cooldowns reduce queue spam and repeated bad-link abuse.
+- Stale queued/processing jobs are expired automatically so old worker or queue failures do not block users forever.
 
 ## Known Limitations
 
-- Telegram Bot API uploads are treated as limited to 50 MB, so the default app limit is 49 MB.
-- Playlists, private Instagram downloads, cookies, browser automation, S3 storage, and paid plans are intentionally out of scope for the MVP.
+- Standard Telegram Bot API uploads are treated as limited to 50 MB, so the default app limit is 49 MB.
+- Local Telegram Bot API mode can raise this limit, but uses more server disk, CPU, memory, and bandwidth.
+- Large playlists, private Instagram downloads, cookies, browser automation, S3 storage, and paid plans are intentionally out of scope for the MVP.
+- Stories and carousel posts are capped by `MAX_MEDIA_ITEMS` to prevent surprise multi-file bursts.
 - Some supported-platform URLs may fail when the platform blocks automated access, requires login/cookies, or the content is restricted.
 
 ## Future Improvements

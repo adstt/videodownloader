@@ -32,6 +32,30 @@ def test_classifies_private_video() -> None:
     assert not notice.is_technical
 
 
+def test_classifies_instagram_empty_media_as_login_required() -> None:
+    notice = classify_download_failure(
+        status="failed",
+        error_message="Instagram sent an empty media response. Check if this post is accessible without being logged-in.",
+        duration_seconds=None,
+        file_size_bytes=None,
+        settings=SETTINGS,
+    )
+    assert notice.reason == "private_or_login_required"
+    assert not notice.is_technical
+
+
+def test_classifies_youtube_age_check_before_login_required() -> None:
+    notice = classify_download_failure(
+        status="failed",
+        error_message="Sign in to confirm your age. This video may be inappropriate for some users.",
+        duration_seconds=None,
+        file_size_bytes=None,
+        settings=SETTINGS,
+    )
+    assert notice.reason == "age_restricted"
+    assert not notice.is_technical
+
+
 def test_classifies_live_stream() -> None:
     notice = classify_download_failure(
         status="failed",
@@ -45,6 +69,42 @@ def test_classifies_live_stream() -> None:
     assert not notice.is_technical
 
 
+def test_classifies_kick_not_currently_live() -> None:
+    notice = classify_download_failure(
+        status="failed",
+        error_message="ERROR: [kick:live] channel: The channel is not currently live",
+        duration_seconds=None,
+        file_size_bytes=None,
+        settings=SETTINGS,
+    )
+    assert notice.reason == "live_stream_unsupported"
+    assert not notice.is_technical
+
+
+def test_classifies_kick_vod_404_as_unavailable() -> None:
+    notice = classify_download_failure(
+        status="failed",
+        error_message="ERROR: [kick:vod] abc: Unable to download JSON metadata: HTTP Error 404: Not Found",
+        duration_seconds=None,
+        file_size_bytes=None,
+        settings=SETTINGS,
+    )
+    assert notice.reason == "video_unavailable"
+    assert not notice.is_technical
+
+
+def test_classifies_x_no_video() -> None:
+    notice = classify_download_failure(
+        status="failed",
+        error_message="ERROR: [twitter] 123: No video could be found in this tweet",
+        duration_seconds=None,
+        file_size_bytes=None,
+        settings=SETTINGS,
+    )
+    assert notice.reason == "no_downloadable_format"
+    assert not notice.is_technical
+
+
 def test_classifies_technical_error() -> None:
     notice = classify_download_failure(
         status="failed",
@@ -55,6 +115,18 @@ def test_classifies_technical_error() -> None:
     )
     assert notice.reason == "technical_failure"
     assert notice.is_technical
+
+
+def test_classifies_connection_aborted_as_network_error() -> None:
+    notice = classify_download_failure(
+        status="failed",
+        error_message="ConnectionError: Remote end closed connection without response",
+        duration_seconds=None,
+        file_size_bytes=None,
+        settings=SETTINGS,
+    )
+    assert notice.reason == "network_error"
+    assert not notice.is_technical
 
 
 def test_unknown_errors_notify_admin() -> None:
