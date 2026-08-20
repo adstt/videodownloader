@@ -1,9 +1,11 @@
 import asyncio
+import json
 import logging
 import re
 import subprocess
 import sys
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
@@ -13,6 +15,8 @@ import yt_dlp
 from app.config import Settings
 
 logger = logging.getLogger(__name__)
+
+ProgressCallback = Callable[[str, float], None]
 
 DEFAULT_FORMAT = "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[ext=mp4]/best"
 KICK_FORMAT = "best[protocol^=m3u8]/best"
@@ -102,7 +106,38 @@ def stop_if_download_too_large(max_file_bytes: int):
     return hook
 
 
-def build_ydl_options(url: str, output_template: str, settings: Settings) -> dict:
+def estimate_upload_seconds(file_size_bytes: int, settings: Settings) -> float:
+    bytes_per_second = max(settings.telegram_upload_mb_per_second, 0.1) * 1024 * 1024
+    return 3 + (file_size_bytes / bytes_per_second)
+
+
+def estimate_preparation_and_upload_seconds(file_size_bytes: int, settings: Settings) -> float:
+    prepare_bytes_per_second = max(settings.video_prepare_mb_per_second, 0.1) * 1024 * 1024
+    estimated_output_size = int(file_size_bytes * 1.7)
+    return 2 + (file_size_bytes / prepare_bytes_per_second) + estimate_upload_seconds(estimated_output_size, settings)
+
+
+def report_ytdlp_progress(progress_callback: ProgressCallback | None, settings: Settings):
+    def hook(status: dict) -> None:
+        if progress_callback is None or status.get("status") != "downloading":
+            return
+        total = status.get("total_bytes") or status.get("total_bytes_estimate")
+        downloaded = status.get("downloaded_bytes")
+        speed = status.get("speed")
+        if not total or downloaded is None or not speed:
+            return
+        download_remaining = max(0, int(total) - int(downloaded)) / max(float(speed), 1)
+        progress_callback("download", download_remaining + estimate_upload_seconds(int(total), settings))
+
+    return hook
+
+
+def build_ydl_options(
+    url: str,
+    output_template: str,
+    settings: Settings,
+    progress_callback: ProgressCallback | None = None,
+) -> dict:
     options = {
         "format": select_format_for_url(url),
         "outtmpl": output_template,
@@ -116,7 +151,10 @@ def build_ydl_options(url: str, output_template: str, settings: Settings) -> dic
         "extractor_retries": settings.ytdlp_retries,
         "file_access_retries": settings.ytdlp_retries,
         "continuedl": True,
-        "progress_hooks": [stop_if_download_too_large(settings.max_file_bytes)],
+        "progress_hooks": [
+            stop_if_download_too_large(settings.max_file_bytes),
+            report_ytdlp_progress(progress_callback, settings),
+        ],
     }
     if is_kick_url(url):
         options.update(
@@ -125,6 +163,9 @@ def build_ydl_options(url: str, output_template: str, settings: Settings) -> dic
                 "format_sort": ["res", "fps", "br"],
             }
         )
+    instagram_cookies_file = getattr(settings, "instagram_cookies_file", None)
+    if source_domain(url) == "instagram.com" and instagram_cookies_file:
+        options["cookiefile"] = str(instagram_cookies_file)
     return options
 
 
@@ -159,10 +200,114 @@ def downloaded_media_files(job_dir: Path) -> list[Path]:
     )
 
 
-def _result_from_files(files: list[Path], title: str | None, duration: int | None, settings: Settings) -> DownloadResult:
+def video_probe_is_telegram_compatible(path: Path, probe: dict) -> bool:
+    if path.suffix.lower() != ".mp4":
+        return False
+
+    streams = probe.get("streams") or []
+    video_streams = [stream for stream in streams if stream.get("codec_type") == "video"]
+    audio_streams = [stream for stream in streams if stream.get("codec_type") == "audio"]
+    if not video_streams or video_streams[0].get("codec_name") != "h264":
+        return False
+    if video_streams[0].get("pix_fmt") not in {None, "yuv420p", "yuvj420p"}:
+        return False
+    return all(stream.get("codec_name") == "aac" for stream in audio_streams)
+
+
+def probe_media_streams(path: Path) -> dict:
+    completed = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,codec_name,pix_fmt",
+            "-of",
+            "json",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return json.loads(completed.stdout)
+
+
+def build_video_normalization_command(source: Path, target: Path) -> list[str]:
+    return [
+        "ffmpeg",
+        "-nostdin",
+        "-y",
+        "-v",
+        "error",
+        "-i",
+        str(source),
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a?",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "23",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-movflags",
+        "+faststart",
+        str(target),
+    ]
+
+
+def normalize_video_for_telegram(
+    path: Path,
+    settings: Settings,
+    progress_callback: ProgressCallback | None = None,
+) -> Path:
+    if media_type_for_path(path) != "video" or video_probe_is_telegram_compatible(path, probe_media_streams(path)):
+        return path
+
+    if progress_callback is not None:
+        progress_callback("prepare", estimate_preparation_and_upload_seconds(path.stat().st_size, settings))
+    target = path.with_name(f".{path.stem}.telegram.mp4")
+    try:
+        subprocess.run(build_video_normalization_command(path, target), check=True, capture_output=True, text=True)
+        final_path = path.with_suffix(".mp4")
+        if final_path != path:
+            path.unlink()
+        target.replace(final_path)
+        return final_path
+    finally:
+        target.unlink(missing_ok=True)
+
+
+def normalize_media_files(
+    files: list[Path],
+    settings: Settings,
+    progress_callback: ProgressCallback | None = None,
+) -> list[Path]:
+    return [
+        normalize_video_for_telegram(path, settings, progress_callback)
+        if media_type_for_path(path) == "video"
+        else path
+        for path in files
+    ]
+
+
+def _result_from_files(
+    files: list[Path],
+    title: str | None,
+    duration: int | None,
+    settings: Settings,
+    progress_callback: ProgressCallback | None = None,
+) -> DownloadResult:
     if not files:
         return DownloadResult(False, None, None, None, duration, title, "downloaded_file_missing", "failed")
 
+    files = normalize_media_files(files, settings, progress_callback)
     total_size = 0
     for file_path in files:
         file_size = file_path.stat().st_size
@@ -197,7 +342,7 @@ def _result_from_files(files: list[Path], title: str | None, duration: int | Non
     )
 
 
-def _download_gallery_sync(url: str, job_dir: Path, settings: Settings, title: str | None = None) -> DownloadResult:
+def build_gallery_command(url: str, job_dir: Path, settings: Settings) -> list[str]:
     command = [
         sys.executable,
         "-m",
@@ -211,8 +356,22 @@ def _download_gallery_sync(url: str, job_dir: Path, settings: Settings, title: s
         f"1-{settings.max_media_items}",
         "-D",
         str(job_dir),
-        url,
     ]
+    instagram_cookies_file = getattr(settings, "instagram_cookies_file", None)
+    if source_domain(url) == "instagram.com" and instagram_cookies_file:
+        command.extend(("--option", "cookies-update=false", "--cookies", str(instagram_cookies_file)))
+    command.append(url)
+    return command
+
+
+def _download_gallery_sync(
+    url: str,
+    job_dir: Path,
+    settings: Settings,
+    title: str | None = None,
+    progress_callback: ProgressCallback | None = None,
+) -> DownloadResult:
+    command = build_gallery_command(url, job_dir, settings)
     completed = subprocess.run(
         command,
         check=False,
@@ -224,20 +383,25 @@ def _download_gallery_sync(url: str, job_dir: Path, settings: Settings, title: s
     if completed.returncode != 0 and not files:
         error = (completed.stderr or completed.stdout or "gallery_dl_failed").strip()
         return DownloadResult(False, None, None, None, None, title, error, "failed", "document")
-    return _result_from_files(files, title, None, settings)
+    return _result_from_files(files, title, None, settings, progress_callback)
 
 
-def _download_sync(url: str, job_id: str | uuid.UUID, settings: Settings) -> DownloadResult:
+def _download_sync(
+    url: str,
+    job_id: str | uuid.UUID,
+    settings: Settings,
+    progress_callback: ProgressCallback | None = None,
+) -> DownloadResult:
     job_dir = settings.download_dir / str(job_id)
     job_dir.mkdir(parents=True, exist_ok=True)
     output_template = str(job_dir / "%(title).120s-%(id)s.%(ext)s")
-    options = build_ydl_options(url, output_template, settings)
+    options = build_ydl_options(url, output_template, settings, progress_callback)
     duration = None
     title = None
 
     try:
         if should_prefer_gallery_dl(url):
-            return _download_gallery_sync(url, job_dir, settings)
+            return _download_gallery_sync(url, job_dir, settings, progress_callback=progress_callback)
 
         with yt_dlp.YoutubeDL({**options, "skip_download": True}) as ydl:
             info = ydl.extract_info(url, download=False)
@@ -259,14 +423,14 @@ def _download_sync(url: str, job_id: str | uuid.UUID, settings: Settings) -> Dow
         files = downloaded_media_files(job_dir)
         if downloaded.exists() and downloaded not in files:
             files.append(downloaded)
-        return _result_from_files(files, title, int(duration) if duration else None, settings)
+        return _result_from_files(files, title, int(duration) if duration else None, settings, progress_callback)
     except DownloadTooLargeError as exc:
         return DownloadResult(False, None, None, exc.file_size_bytes, duration, title, "file_size_limit_exceeded", "too_large")
     except yt_dlp.utils.DownloadError as exc:
         logger.info("download_failed", extra={"job_id": str(job_id), "error": str(exc)})
         if is_gallery_supported_url(url):
             try:
-                gallery_result = _download_gallery_sync(url, job_dir, settings, title)
+                gallery_result = _download_gallery_sync(url, job_dir, settings, title, progress_callback)
             except subprocess.TimeoutExpired:
                 return DownloadResult(False, None, None, None, None, title, "gallery_dl_timeout", "failed", "document")
             if gallery_result.success:
@@ -279,5 +443,10 @@ def _download_sync(url: str, job_id: str | uuid.UUID, settings: Settings) -> Dow
         return DownloadResult(False, None, None, None, None, None, str(exc), "failed")
 
 
-async def download_video(url: str, job_id: str | uuid.UUID, settings: Settings) -> DownloadResult:
-    return await asyncio.to_thread(_download_sync, url, job_id, settings)
+async def download_video(
+    url: str,
+    job_id: str | uuid.UUID,
+    settings: Settings,
+    progress_callback: ProgressCallback | None = None,
+) -> DownloadResult:
+    return await asyncio.to_thread(_download_sync, url, job_id, settings, progress_callback)

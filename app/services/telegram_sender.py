@@ -141,7 +141,6 @@ async def send_download_result(bot: Bot, chat_id: int, file_path: str, file_name
         video_kwargs["duration"] = metadata.duration
 
     try:
-        await _with_telegram_retries(lambda: bot.send_message(chat_id, "Uploading to Telegram..."), label="send_upload_notice")
         await _with_telegram_retries(lambda: bot.send_video(chat_id, upload, **video_kwargs), label="send_video")
     except Exception:
         logger.exception("send_video_failed", extra={"chat_id": chat_id})

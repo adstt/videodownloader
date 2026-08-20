@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     ytdlp_fragment_retries: int = Field(5, alias="YTDLP_FRAGMENT_RETRIES")
     gallery_dl_timeout_seconds: int = Field(300, alias="GALLERY_DL_TIMEOUT_SECONDS")
     max_media_items: int = Field(10, alias="MAX_MEDIA_ITEMS")
+    video_prepare_mb_per_second: float = Field(0.30, alias="VIDEO_PREPARE_MB_PER_SECOND")
+    telegram_upload_mb_per_second: float = Field(1.50, alias="TELEGRAM_UPLOAD_MB_PER_SECOND")
+    instagram_cookies_file: Path | None = Field(None, alias="INSTAGRAM_COOKIES_FILE")
 
     max_file_mb: int = Field(49, alias="MAX_FILE_MB")
     max_duration_seconds: int = Field(600, alias="MAX_DURATION_SECONDS")
@@ -80,6 +83,13 @@ class Settings(BaseSettings):
         if value is None or value.strip() == "":
             return None
         return value.strip().rstrip("/")
+
+    @field_validator("instagram_cookies_file", mode="before")
+    @classmethod
+    def parse_optional_instagram_cookies_file(cls, value: str | Path | None) -> Path | None:
+        if value is None or (isinstance(value, str) and value.strip() == ""):
+            return None
+        return Path(value)
 
     @field_validator("supported_domains", mode="before")
     @classmethod

@@ -49,7 +49,7 @@ def format_limits(settings) -> str:
 
 UNSUPPORTED_URL = "This link is not supported yet. Please send a TikTok, YouTube, Instagram, Kick, or X video, photo, post, or story link."
 QUOTA_EXCEEDED = "You have reached your daily free download limit. Please try again tomorrow."
-DOWNLOADING = "Downloading your video..."
+DOWNLOADING = "⏳ Queued for processing…"
 UPLOADING = "Uploading to Telegram..."
 TOO_LARGE = "The video is too large for this bot version. Please try a shorter video or lower quality version."
 FAILURE = "I could not download this video. It may be private, restricted, too large, or temporarily unsupported."

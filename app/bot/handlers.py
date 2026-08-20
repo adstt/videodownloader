@@ -59,13 +59,13 @@ logger = logging.getLogger(__name__)
 router = Router()
 
 
-async def _enqueue_download_job(settings, job_id: str) -> None:
+async def _enqueue_download_job(settings, job_id: str, progress_message_id: int | None = None) -> None:
     last_error: Exception | None = None
     for attempt in range(1, settings.redis_enqueue_retries + 1):
         redis = None
         try:
             redis = await create_pool(redis_settings_from_url(settings.redis_url))
-            await redis.enqueue_job("process_download_job", job_id)
+            await redis.enqueue_job("process_download_job", job_id, progress_message_id)
             return
         except Exception as exc:
             last_error = exc
@@ -758,8 +758,9 @@ async def handle_url(message: Message) -> None:
         )
         await session.commit()
 
+    progress_message = await message.answer(messages.DOWNLOADING)
     try:
-        await _enqueue_download_job(settings, str(job.id))
+        await _enqueue_download_job(settings, str(job.id), progress_message.message_id)
     except Exception as exc:
         logger.exception("job_enqueue_failed", extra={"job_id": str(job.id)})
         async with AsyncSessionMaker() as session:
@@ -779,4 +780,3 @@ async def handle_url(message: Message) -> None:
         return
 
     logger.info("job_queued", extra={"user_id": sender.id, "job_id": str(job.id), "source_domain": validation.domain})
-    await message.answer(messages.DOWNLOADING)

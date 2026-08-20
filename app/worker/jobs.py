@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from datetime import UTC, datetime
 
@@ -7,8 +8,9 @@ from app.db.models import JobStatus, UsageEventType
 from app.db.repositories import add_usage_event, get_download_job
 from app.db.session import AsyncSessionMaker
 from app.services.cleanup import cleanup_path
-from app.services.downloader import download_video
+from app.services.downloader import download_video, estimate_upload_seconds
 from app.services.failure_classifier import FailureNotice, classify_download_failure
+from app.services.progress import TelegramProgressReporter
 from app.services.telegram_client import create_bot
 from app.services.telegram_sender import notify_admin, send_download_results, send_failure_message
 
@@ -48,10 +50,11 @@ def _technical_failure_admin_message(*, job, notice: FailureNotice, error_messag
     )
 
 
-async def process_download_job(ctx: dict, download_job_id: str) -> None:
+async def process_download_job(ctx: dict, download_job_id: str, progress_message_id: int | None = None) -> None:
     settings = get_settings()
     bot = create_bot(settings)
     file_path: str | None = None
+    progress: TelegramProgressReporter | None = None
     try:
         async with AsyncSessionMaker() as session:
             job = await get_download_job(session, download_job_id)
@@ -62,7 +65,15 @@ async def process_download_job(ctx: dict, download_job_id: str) -> None:
             job.started_at = datetime.now(UTC)
             await session.commit()
 
-        result = await download_video(job.source_url, job.id, settings)
+        progress = TelegramProgressReporter(bot, job.telegram_chat_id, progress_message_id)
+        await progress.start("⬇️ Downloading your media…")
+        event_loop = asyncio.get_running_loop()
+
+        def update_progress(stage: str, estimated_seconds: float) -> None:
+            phase = "⚙️ Preparing your video for Telegram…" if stage == "prepare" else "⬇️ Downloading your media…"
+            asyncio.run_coroutine_threadsafe(progress.set_phase(phase, estimated_seconds), event_loop)
+
+        result = await download_video(job.source_url, job.id, settings, update_progress)
         file_path = result.file_path
 
         async with AsyncSessionMaker() as session:
@@ -77,12 +88,17 @@ async def process_download_job(ctx: dict, download_job_id: str) -> None:
             job.error_message = result.error_message
 
             if result.success and result.file_path:
+                await progress.set_phase(
+                    "⬆️ Uploading your media to Telegram…",
+                    estimate_upload_seconds(result.file_size_bytes or 0, settings),
+                )
                 await send_download_results(
                     bot,
                     job.telegram_chat_id,
                     result.file_paths or (result.file_path,),
                     result.file_name,
                 )
+                await progress.finish("✅ Upload complete")
                 job.status = JobStatus.COMPLETED.value
                 job.completed_at = datetime.now(UTC)
                 await add_usage_event(
@@ -92,6 +108,7 @@ async def process_download_job(ctx: dict, download_job_id: str) -> None:
                     metadata={"job_id": str(job.id)},
                 )
             else:
+                await progress.finish("❌ Download stopped")
                 job.status = JobStatus.TOO_LARGE.value if result.status == "too_large" else JobStatus.FAILED.value
                 job.failed_at = datetime.now(UTC)
                 notice = classify_download_failure(
@@ -125,6 +142,8 @@ async def process_download_job(ctx: dict, download_job_id: str) -> None:
             logger.info("job_finished", extra={"job_id": str(job.id), "status": job.status, "source_domain": job.source_domain})
     except Exception as exc:
         logger.exception("worker_job_error", extra={"job_id": download_job_id})
+        if progress is not None:
+            await progress.finish("❌ Download stopped")
         async with AsyncSessionMaker() as session:
             job = await get_download_job(session, download_job_id)
             if job is not None:
@@ -151,5 +170,7 @@ async def process_download_job(ctx: dict, download_job_id: str) -> None:
                 await session.commit()
                 await _safe_send_failure_message(bot, job.telegram_chat_id, notice.user_message, job_id=str(job.id))
     finally:
+        if progress is not None:
+            await progress.close()
         cleanup_path(file_path or settings.download_dir / download_job_id)
         await bot.session.close()

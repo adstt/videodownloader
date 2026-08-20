@@ -4,6 +4,10 @@ from app.services.downloader import (
     DEFAULT_FORMAT,
     DownloadTooLargeError,
     KICK_FORMAT,
+    build_gallery_command,
+    build_video_normalization_command,
+    estimate_preparation_and_upload_seconds,
+    estimate_upload_seconds,
     build_ydl_options,
     is_gallery_supported_url,
     is_kick_url,
@@ -12,6 +16,7 @@ from app.services.downloader import (
     select_format_for_url,
     should_prefer_gallery_dl,
     stop_if_download_too_large,
+    video_probe_is_telegram_compatible,
 )
 from pathlib import Path
 
@@ -21,6 +26,11 @@ SETTINGS = SimpleNamespace(
     ytdlp_socket_timeout_seconds=30,
     ytdlp_retries=5,
     ytdlp_fragment_retries=5,
+    gallery_dl_timeout_seconds=300,
+    max_media_items=10,
+    instagram_cookies_file=None,
+    video_prepare_mb_per_second=0.30,
+    telegram_upload_mb_per_second=1.50,
 )
 
 
@@ -55,6 +65,45 @@ def test_media_type_for_paths() -> None:
     assert media_type_for_paths([Path("photo.jpg"), Path("video.mp4")]) == "mixed"
 
 
+def test_telegram_video_compatibility_requires_h264_mp4_and_aac() -> None:
+    compatible = {
+        "streams": [
+            {"codec_type": "video", "codec_name": "h264", "pix_fmt": "yuv420p"},
+            {"codec_type": "audio", "codec_name": "aac"},
+        ]
+    }
+    vp9_video = {
+        "streams": [
+            {"codec_type": "video", "codec_name": "vp9", "pix_fmt": "yuv420p"},
+            {"codec_type": "audio", "codec_name": "aac"},
+        ]
+    }
+
+    assert video_probe_is_telegram_compatible(Path("story.mp4"), compatible)
+    assert not video_probe_is_telegram_compatible(Path("story.webm"), compatible)
+    assert not video_probe_is_telegram_compatible(Path("story.mp4"), vp9_video)
+
+
+def test_video_normalization_targets_telegram_compatible_codecs() -> None:
+    command = build_video_normalization_command(Path("story.mp4"), Path("story.telegram.mp4"))
+
+    assert command[0] == "ffmpeg"
+    assert command[command.index("-c:v") + 1] == "libx264"
+    assert command[command.index("-pix_fmt") + 1] == "yuv420p"
+    assert command[command.index("-c:a") + 1] == "aac"
+    assert command[command.index("-movflags") + 1] == "+faststart"
+
+
+def test_time_estimates_scale_with_actual_file_size() -> None:
+    small = 5 * 1024 * 1024
+    large = 20 * 1024 * 1024
+
+    assert estimate_upload_seconds(large, SETTINGS) > estimate_upload_seconds(small, SETTINGS)
+    assert estimate_preparation_and_upload_seconds(large, SETTINGS) > estimate_preparation_and_upload_seconds(
+        small, SETTINGS
+    )
+
+
 def test_kick_options_prefer_native_hls() -> None:
     options = build_ydl_options("https://kick.com/example/videos/abc", "/tmp/%(title)s.%(ext)s", SETTINGS)
     assert options["format"] == KICK_FORMAT
@@ -70,6 +119,32 @@ def test_kick_options_prefer_native_hls() -> None:
     assert options["continuedl"] is True
     assert options["progress_hooks"]
     assert "max_filesize" not in options
+
+
+def test_instagram_authentication_uses_cookie_file() -> None:
+    settings = SimpleNamespace(**{**SETTINGS.__dict__, "instagram_cookies_file": Path("/run/secrets/instagram-cookies.txt")})
+
+    ydl_options = build_ydl_options("https://instagram.com/reel/abc", "/tmp/%(title)s.%(ext)s", settings)
+    gallery_command = build_gallery_command("https://instagram.com/stories/alice/123", Path("/tmp/job"), settings)
+
+    assert ydl_options["cookiefile"] == "/run/secrets/instagram-cookies.txt"
+    assert gallery_command[-5:] == [
+        "--option",
+        "cookies-update=false",
+        "--cookies",
+        "/run/secrets/instagram-cookies.txt",
+        "https://instagram.com/stories/alice/123",
+    ]
+
+
+def test_instagram_cookie_file_is_not_used_for_other_sites() -> None:
+    settings = SimpleNamespace(**{**SETTINGS.__dict__, "instagram_cookies_file": Path("/run/secrets/instagram-cookies.txt")})
+
+    ydl_options = build_ydl_options("https://youtube.com/watch?v=abc", "/tmp/%(title)s.%(ext)s", settings)
+    gallery_command = build_gallery_command("https://x.com/alice/status/123", Path("/tmp/job"), settings)
+
+    assert "cookiefile" not in ydl_options
+    assert "--cookies" not in gallery_command
 
 
 def test_is_kick_url() -> None:

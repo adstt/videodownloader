@@ -77,6 +77,8 @@ Open Telegram and send:
 
 Then send a supported YouTube, Instagram, TikTok, Kick, or X URL.
 
+To enable Instagram story downloads, follow **Optional: Instagram stories** in `README.md` before deploying. The deployment script syncs the ignored local `secrets/instagram-cookies.txt` file to the server, and Compose mounts it read-only into the worker. Refresh and redeploy that file when the Instagram session expires.
+
 ## 7. Update Later
 
 After changing code locally:

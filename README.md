@@ -37,8 +37,35 @@ Edit `.env` and set:
 - Optional local Telegram Bot API values if you need uploads above the standard Bot API limit
 - Resiliency knobs such as `TELEGRAM_REQUEST_TIMEOUT_SECONDS`, `REDIS_ENQUEUE_RETRIES`, `STALE_JOB_MINUTES`, and `YTDLP_RETRIES`
 - Photo/story controls such as `MAX_MEDIA_ITEMS` and `GALLERY_DL_TIMEOUT_SECONDS`
+- An optional authenticated Instagram session for story downloads (see below)
 
 Never commit `.env`.
+
+### Optional: Instagram stories
+
+Instagram stories normally require a logged-in session. `gallery-dl` no longer supports logging in to Instagram with a username and password, so use cookies from a basic Instagram account instead:
+
+1. Log in to Instagram in a browser with the account the bot should use. The account must be allowed to view the requested story.
+2. Export the Instagram cookies in Netscape `cookies.txt` format.
+3. Save the export as `secrets/instagram-cookies.txt` and restrict access to it:
+
+```bash
+chmod 600 secrets/instagram-cookies.txt
+```
+
+4. Add this to `.env`:
+
+```bash
+INSTAGRAM_COOKIES_FILE=/run/secrets/instagram-cookies.txt
+```
+
+5. Rebuild and restart the worker:
+
+```bash
+docker compose up -d --build worker
+```
+
+The `secrets/` contents are ignored by Git and mounted read-only into the worker. Refresh the exported cookies whenever the Instagram session expires. Use a dedicated low-privilege account and only download content you are authorised to access.
 
 ## Optional: Local Telegram Bot API
 
@@ -149,7 +176,7 @@ Admin:
 
 - Standard Telegram Bot API uploads are treated as limited to 50 MB, so the default app limit is 49 MB.
 - Local Telegram Bot API mode can raise this limit, but uses more server disk, CPU, memory, and bandwidth.
-- Large playlists, private Instagram downloads, cookies, browser automation, S3 storage, and paid plans are intentionally out of scope for the MVP.
+- Large playlists, browser automation, S3 storage, and paid plans are intentionally out of scope for the MVP.
 - Stories and carousel posts are capped by `MAX_MEDIA_ITEMS` to prevent surprise multi-file bursts.
 - Some supported-platform URLs may fail when the platform blocks automated access, requires login/cookies, or the content is restricted.
 

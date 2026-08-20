@@ -30,6 +30,7 @@ services:
       - redis
     volumes:
       - downloads:/tmp/video_bot_downloads
+      - ./secrets:/run/secrets:ro
     restart: unless-stopped
 
   postgres:
