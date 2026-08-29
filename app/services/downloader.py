@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import re
+import shutil
 import subprocess
 import sys
 import uuid
@@ -75,7 +76,7 @@ def is_gallery_supported_url(url: str) -> bool:
     if domain not in GALLERY_DOMAINS:
         return False
     if domain == "instagram.com":
-        return path.startswith(("/p/", "/stories/"))
+        return path.startswith(("/p/", "/reel/", "/reels/", "/stories/"))
     if domain in {"tiktok.com", "vm.tiktok.com"}:
         return domain == "vm.tiktok.com" or "/photo/" in path or path.endswith("/stories") or "/stories/" in path
     if domain in {"x.com", "twitter.com", "mobile.twitter.com"}:
@@ -137,6 +138,7 @@ def build_ydl_options(
     output_template: str,
     settings: Settings,
     progress_callback: ProgressCallback | None = None,
+    cookie_file: Path | None = None,
 ) -> dict:
     options = {
         "format": select_format_for_url(url),
@@ -163,9 +165,8 @@ def build_ydl_options(
                 "format_sort": ["res", "fps", "br"],
             }
         )
-    instagram_cookies_file = getattr(settings, "instagram_cookies_file", None)
-    if source_domain(url) == "instagram.com" and instagram_cookies_file:
-        options["cookiefile"] = str(instagram_cookies_file)
+    if cookie_file is not None:
+        options["cookiefile"] = str(cookie_file)
     return options
 
 
@@ -342,7 +343,13 @@ def _result_from_files(
     )
 
 
-def build_gallery_command(url: str, job_dir: Path, settings: Settings) -> list[str]:
+def build_gallery_command(
+    url: str,
+    job_dir: Path,
+    settings: Settings,
+    *,
+    use_instagram_cookies: bool = True,
+) -> list[str]:
     command = [
         sys.executable,
         "-m",
@@ -358,7 +365,7 @@ def build_gallery_command(url: str, job_dir: Path, settings: Settings) -> list[s
         str(job_dir),
     ]
     instagram_cookies_file = getattr(settings, "instagram_cookies_file", None)
-    if source_domain(url) == "instagram.com" and instagram_cookies_file:
+    if use_instagram_cookies and source_domain(url) == "instagram.com" and instagram_cookies_file:
         command.extend(("--option", "cookies-update=false", "--cookies", str(instagram_cookies_file)))
     command.append(url)
     return command
@@ -370,8 +377,10 @@ def _download_gallery_sync(
     settings: Settings,
     title: str | None = None,
     progress_callback: ProgressCallback | None = None,
+    *,
+    use_instagram_cookies: bool = True,
 ) -> DownloadResult:
-    command = build_gallery_command(url, job_dir, settings)
+    command = build_gallery_command(url, job_dir, settings, use_instagram_cookies=use_instagram_cookies)
     completed = subprocess.run(
         command,
         check=False,
@@ -386,23 +395,37 @@ def _download_gallery_sync(
     return _result_from_files(files, title, None, settings, progress_callback)
 
 
-def _download_sync(
+def create_writable_instagram_cookie_copy(job_dir: Path, settings: Settings) -> Path | None:
+    source = getattr(settings, "instagram_cookies_file", None)
+    if source is None:
+        return None
+    source = Path(source)
+    if not source.is_file():
+        return None
+    target = job_dir / ".instagram-cookies.txt"
+    try:
+        shutil.copyfile(source, target)
+        target.chmod(0o600)
+        return target
+    except OSError:
+        target.unlink(missing_ok=True)
+        raise
+
+
+def _download_ytdlp_sync(
     url: str,
-    job_id: str | uuid.UUID,
+    job_dir: Path,
     settings: Settings,
     progress_callback: ProgressCallback | None = None,
+    *,
+    cookie_file: Path | None = None,
 ) -> DownloadResult:
-    job_dir = settings.download_dir / str(job_id)
-    job_dir.mkdir(parents=True, exist_ok=True)
     output_template = str(job_dir / "%(title).120s-%(id)s.%(ext)s")
-    options = build_ydl_options(url, output_template, settings, progress_callback)
+    options = build_ydl_options(url, output_template, settings, progress_callback, cookie_file)
     duration = None
     title = None
 
     try:
-        if should_prefer_gallery_dl(url):
-            return _download_gallery_sync(url, job_dir, settings, progress_callback=progress_callback)
-
         with yt_dlp.YoutubeDL({**options, "skip_download": True}) as ydl:
             info = ydl.extract_info(url, download=False)
         duration = info.get("duration")
@@ -425,19 +448,124 @@ def _download_sync(
             files.append(downloaded)
         return _result_from_files(files, title, int(duration) if duration else None, settings, progress_callback)
     except DownloadTooLargeError as exc:
-        return DownloadResult(False, None, None, exc.file_size_bytes, duration, title, "file_size_limit_exceeded", "too_large")
+        return DownloadResult(
+            False, None, None, exc.file_size_bytes, duration, title, "file_size_limit_exceeded", "too_large"
+        )
     except yt_dlp.utils.DownloadError as exc:
-        logger.info("download_failed", extra={"job_id": str(job_id), "error": str(exc)})
+        return DownloadResult(False, None, None, None, duration, title, str(exc), "failed")
+
+
+def _attempt_error(label: str, result: DownloadResult) -> str:
+    return f"[{label}] {result.error_message or result.status}"
+
+
+def _download_instagram_sync(
+    url: str,
+    job_dir: Path,
+    settings: Settings,
+    progress_callback: ProgressCallback | None = None,
+) -> DownloadResult:
+    errors: list[str] = []
+    is_story = _path_for_url(url).startswith("/stories/")
+    cookie_copy: Path | None = None
+
+    try:
+        if not is_story:
+            result = _download_ytdlp_sync(url, job_dir, settings, progress_callback)
+            if result.success or result.status == "too_large":
+                return result
+            errors.append(_attempt_error("instagram_public_ytdlp", result))
+            logger.info("instagram_download_attempt_failed", extra={"backend": "yt_dlp", "authenticated": False})
+
+            result = _download_gallery_sync(
+                url,
+                job_dir,
+                settings,
+                progress_callback=progress_callback,
+                use_instagram_cookies=False,
+            )
+            if result.success or result.status == "too_large":
+                return result
+            errors.append(_attempt_error("instagram_public_gallery", result))
+            logger.info("instagram_download_attempt_failed", extra={"backend": "gallery_dl", "authenticated": False})
+
+        try:
+            cookie_copy = create_writable_instagram_cookie_copy(job_dir, settings)
+        except OSError as exc:
+            errors.append(f"[instagram_cookie_copy] {exc}")
+            cookie_copy = None
+
+        if cookie_copy is not None and not is_story:
+            result = _download_ytdlp_sync(url, job_dir, settings, progress_callback, cookie_file=cookie_copy)
+            if result.success or result.status == "too_large":
+                return result
+            errors.append(_attempt_error("instagram_authenticated_ytdlp", result))
+            logger.info("instagram_download_attempt_failed", extra={"backend": "yt_dlp", "authenticated": True})
+
+        cookie_source = getattr(settings, "instagram_cookies_file", None)
+        if cookie_source and Path(cookie_source).is_file():
+            result = _download_gallery_sync(
+                url,
+                job_dir,
+                settings,
+                progress_callback=progress_callback,
+                use_instagram_cookies=True,
+            )
+            if result.success or result.status == "too_large":
+                return result
+            errors.append(_attempt_error("instagram_authenticated_gallery", result))
+            logger.info("instagram_download_attempt_failed", extra={"backend": "gallery_dl", "authenticated": True})
+        else:
+            errors.append("[instagram_authentication_unavailable] cookie file is missing or unreadable")
+
+        if is_story:
+            result = _download_gallery_sync(
+                url,
+                job_dir,
+                settings,
+                progress_callback=progress_callback,
+                use_instagram_cookies=False,
+            )
+            if result.success or result.status == "too_large":
+                return result
+            errors.append(_attempt_error("instagram_public_gallery", result))
+
+        combined = " | ".join(errors)
+        if "redirect to login page" in combined.lower():
+            combined = f"instagram_authentication_expired | {combined}"
+        return DownloadResult(False, None, None, None, None, None, combined, "failed", "document")
+    finally:
+        if cookie_copy is not None:
+            cookie_copy.unlink(missing_ok=True)
+
+
+def _download_sync(
+    url: str,
+    job_id: str | uuid.UUID,
+    settings: Settings,
+    progress_callback: ProgressCallback | None = None,
+) -> DownloadResult:
+    job_dir = settings.download_dir / str(job_id)
+    job_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        if source_domain(url) == "instagram.com":
+            return _download_instagram_sync(url, job_dir, settings, progress_callback)
+        if should_prefer_gallery_dl(url):
+            return _download_gallery_sync(url, job_dir, settings, progress_callback=progress_callback)
+        result = _download_ytdlp_sync(url, job_dir, settings, progress_callback)
+        if result.success or result.status == "too_large":
+            return result
         if is_gallery_supported_url(url):
             try:
-                gallery_result = _download_gallery_sync(url, job_dir, settings, title, progress_callback)
+                gallery_result = _download_gallery_sync(url, job_dir, settings, result.title, progress_callback)
             except subprocess.TimeoutExpired:
-                return DownloadResult(False, None, None, None, None, title, "gallery_dl_timeout", "failed", "document")
+                return DownloadResult(False, None, None, None, None, result.title, "gallery_dl_timeout", "failed", "document")
             if gallery_result.success:
                 return gallery_result
-        return DownloadResult(False, None, None, None, None, None, str(exc), "failed")
+        return result
     except subprocess.TimeoutExpired:
-        return DownloadResult(False, None, None, None, None, title, "gallery_dl_timeout", "failed", "document")
+        return DownloadResult(False, None, None, None, None, None, "gallery_dl_timeout", "failed", "document")
     except Exception as exc:
         logger.exception("download_unexpected_error", extra={"job_id": str(job_id)})
         return DownloadResult(False, None, None, None, None, None, str(exc), "failed")

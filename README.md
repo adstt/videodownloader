@@ -46,11 +46,11 @@ Never commit `.env`.
 Instagram stories normally require a logged-in session. `gallery-dl` no longer supports logging in to Instagram with a username and password, so use cookies from a basic Instagram account instead:
 
 1. Log in to Instagram in a browser with the account the bot should use. The account must be allowed to view the requested story.
-2. Export the Instagram cookies in Netscape `cookies.txt` format.
-3. Save the export as `secrets/instagram-cookies.txt` and restrict access to it:
+2. In that Instagram tab, use a trusted local cookie-export extension to export **only the current `instagram.com` site** in Netscape `cookies.txt` format. Do not use an "export all websites" option.
+3. Install and validate the downloaded export without printing cookie values:
 
 ```bash
-chmod 600 secrets/instagram-cookies.txt
+bash scripts/install_instagram_cookie_export.sh ~/Downloads/cookies.txt
 ```
 
 4. Add this to `.env`:
@@ -66,6 +66,8 @@ docker compose up -d --build worker
 ```
 
 The `secrets/` contents are ignored by Git and mounted read-only into the worker. Refresh the exported cookies whenever the Instagram session expires. Use a dedicated low-privilege account and only download content you are authorised to access.
+
+Direct extraction with `gallery-dl --cookies-from-browser` is intentionally not part of the supported refresh procedure because it reads the browser profile's session store. The supported boundary is: the account owner performs the browser's current-site export action, then the installer validates and stores that export and the deployment script securely syncs it to Lightsail.
 
 ## Optional: Local Telegram Bot API
 

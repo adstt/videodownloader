@@ -44,6 +44,47 @@ def test_classifies_instagram_empty_media_as_login_required() -> None:
     assert not notice.is_technical
 
 
+def test_read_only_cookie_error_is_server_configuration_failure() -> None:
+    notice = classify_download_failure(
+        status="failed",
+        error_message="[Errno 30] Read-only file system: '/run/secrets/instagram-cookies.txt'",
+        duration_seconds=None,
+        file_size_bytes=None,
+        settings=SETTINGS,
+    )
+
+    assert notice.reason == "server_configuration_error"
+    assert notice.is_technical
+    assert "private" not in notice.user_message.lower()
+
+
+def test_expired_instagram_authentication_has_specific_report() -> None:
+    notice = classify_download_failure(
+        status="failed",
+        error_message="instagram_authentication_expired | HTTP redirect to login page",
+        duration_seconds=None,
+        file_size_bytes=None,
+        settings=SETTINGS,
+    )
+
+    assert notice.reason == "instagram_authentication_expired"
+    assert notice.is_technical
+    assert "expired" in notice.user_message.lower()
+
+
+def test_missing_instagram_authentication_has_specific_report() -> None:
+    notice = classify_download_failure(
+        status="failed",
+        error_message="[instagram_authentication_unavailable] cookie file is missing or unreadable",
+        duration_seconds=None,
+        file_size_bytes=None,
+        settings=SETTINGS,
+    )
+
+    assert notice.reason == "instagram_authentication_unavailable"
+    assert notice.is_technical
+
+
 def test_classifies_youtube_age_check_before_login_required() -> None:
     notice = classify_download_failure(
         status="failed",

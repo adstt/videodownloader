@@ -31,6 +31,19 @@ async def _safe_notify_admin(bot, admin_chat_id: int | None, text: str, *, job_i
         logger.exception("admin_notification_send_failed", extra={"job_id": job_id})
 
 
+def format_failure_user_message(notice: FailureNotice, job_id: str) -> str:
+    if not notice.is_technical:
+        return notice.user_message
+    return f"{notice.user_message}\nReference: {job_id[:8]}"
+
+
+def _format_admin_error(error_message: str | None, *, max_length: int = 1800) -> str:
+    text = (error_message or "-").replace(" | [", "\n- [")
+    if len(text) > max_length:
+        return text[: max_length - 1] + "…"
+    return text
+
+
 def _technical_failure_admin_message(*, job, notice: FailureNotice, error_message: str | None) -> str:
     return "\n".join(
         [
@@ -42,10 +55,13 @@ def _technical_failure_admin_message(*, job, notice: FailureNotice, error_messag
             f"URL: {job.source_url}",
             f"Status: {job.status}",
             f"Reason: {notice.reason}",
+            f"Created: {job.created_at or '-'}",
+            f"Started: {job.started_at or '-'}",
+            f"Failed: {job.failed_at or '-'}",
             f"Title: {job.title or '-'}",
             f"Duration: {job.duration_seconds or '-'}",
             f"File size: {job.file_size_bytes or '-'}",
-            f"Error: {error_message or '-'}",
+            f"Attempts/error:\n{_format_admin_error(error_message)}",
         ]
     )
 
@@ -118,7 +134,8 @@ async def process_download_job(ctx: dict, download_job_id: str, progress_message
                     file_size_bytes=result.file_size_bytes,
                     settings=settings,
                 )
-                await _safe_send_failure_message(bot, job.telegram_chat_id, notice.user_message, job_id=str(job.id))
+                user_message = format_failure_user_message(notice, str(job.id))
+                await _safe_send_failure_message(bot, job.telegram_chat_id, user_message, job_id=str(job.id))
                 if notice.is_technical:
                     await _safe_notify_admin(
                         bot,
@@ -168,7 +185,12 @@ async def process_download_job(ctx: dict, download_job_id: str, progress_message
                     metadata={"job_id": str(job.id), "reason": notice.reason, "technical": True, "error": str(exc)},
                 )
                 await session.commit()
-                await _safe_send_failure_message(bot, job.telegram_chat_id, notice.user_message, job_id=str(job.id))
+                await _safe_send_failure_message(
+                    bot,
+                    job.telegram_chat_id,
+                    format_failure_user_message(notice, str(job.id)),
+                    job_id=str(job.id),
+                )
     finally:
         if progress is not None:
             await progress.close()

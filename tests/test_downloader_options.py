@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 from app.services.downloader import (
     DEFAULT_FORMAT,
+    DownloadResult,
     DownloadTooLargeError,
     KICK_FORMAT,
     build_gallery_command,
@@ -9,6 +10,7 @@ from app.services.downloader import (
     estimate_preparation_and_upload_seconds,
     estimate_upload_seconds,
     build_ydl_options,
+    create_writable_instagram_cookie_copy,
     is_gallery_supported_url,
     is_kick_url,
     is_live_stream,
@@ -17,6 +19,7 @@ from app.services.downloader import (
     should_prefer_gallery_dl,
     stop_if_download_too_large,
     video_probe_is_telegram_compatible,
+    _download_instagram_sync,
 )
 from pathlib import Path
 
@@ -47,6 +50,7 @@ def test_non_kick_urls_use_default_format() -> None:
 def test_gallery_supported_urls_are_limited_to_media_urls() -> None:
     assert is_gallery_supported_url("https://www.instagram.com/stories/example/123")
     assert is_gallery_supported_url("https://www.instagram.com/p/abc123/")
+    assert is_gallery_supported_url("https://www.instagram.com/reel/abc123/")
     assert is_gallery_supported_url("https://www.tiktok.com/@alice/photo/7641239297982598422")
     assert is_gallery_supported_url("https://x.com/example/status/1234567890")
     assert not is_gallery_supported_url("https://www.tiktok.com/@alice")
@@ -121,13 +125,13 @@ def test_kick_options_prefer_native_hls() -> None:
     assert "max_filesize" not in options
 
 
-def test_instagram_authentication_uses_cookie_file() -> None:
+def test_public_instagram_ydlp_is_anonymous_and_gallery_can_authenticate() -> None:
     settings = SimpleNamespace(**{**SETTINGS.__dict__, "instagram_cookies_file": Path("/run/secrets/instagram-cookies.txt")})
 
     ydl_options = build_ydl_options("https://instagram.com/reel/abc", "/tmp/%(title)s.%(ext)s", settings)
     gallery_command = build_gallery_command("https://instagram.com/stories/alice/123", Path("/tmp/job"), settings)
 
-    assert ydl_options["cookiefile"] == "/run/secrets/instagram-cookies.txt"
+    assert "cookiefile" not in ydl_options
     assert gallery_command[-5:] == [
         "--option",
         "cookies-update=false",
@@ -135,6 +139,60 @@ def test_instagram_authentication_uses_cookie_file() -> None:
         "/run/secrets/instagram-cookies.txt",
         "https://instagram.com/stories/alice/123",
     ]
+
+
+def test_gallery_can_run_anonymously_for_public_instagram_media() -> None:
+    settings = SimpleNamespace(**{**SETTINGS.__dict__, "instagram_cookies_file": Path("/run/secrets/instagram-cookies.txt")})
+
+    command = build_gallery_command(
+        "https://instagram.com/reel/abc",
+        Path("/tmp/job"),
+        settings,
+        use_instagram_cookies=False,
+    )
+
+    assert "--cookies" not in command
+
+
+def test_authenticated_ydlp_uses_writable_per_job_cookie_copy(tmp_path) -> None:
+    secret = tmp_path / "secret-cookies.txt"
+    secret.write_text("cookie data")
+    secret.chmod(0o400)
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    settings = SimpleNamespace(**{**SETTINGS.__dict__, "instagram_cookies_file": secret})
+
+    cookie_copy = create_writable_instagram_cookie_copy(job_dir, settings)
+    options = build_ydl_options(
+        "https://instagram.com/reel/abc",
+        "/tmp/%(title)s.%(ext)s",
+        settings,
+        cookie_file=cookie_copy,
+    )
+
+    assert cookie_copy is not None
+    assert cookie_copy.read_text() == "cookie data"
+    assert cookie_copy.stat().st_mode & 0o777 == 0o600
+    assert options["cookiefile"] == str(cookie_copy)
+
+
+def test_public_instagram_success_does_not_attempt_authenticated_fallback(monkeypatch, tmp_path) -> None:
+    calls = []
+
+    def fake_ytdlp(url, job_dir, settings, progress_callback=None, *, cookie_file=None):
+        calls.append(("yt_dlp", cookie_file))
+        return DownloadResult(True, "/tmp/video.mp4", "video.mp4", 10, 1, "title", None, "completed")
+
+    def unexpected_gallery(*args, **kwargs):
+        raise AssertionError("gallery-dl should not run after anonymous yt-dlp succeeds")
+
+    monkeypatch.setattr("app.services.downloader._download_ytdlp_sync", fake_ytdlp)
+    monkeypatch.setattr("app.services.downloader._download_gallery_sync", unexpected_gallery)
+
+    result = _download_instagram_sync("https://instagram.com/reel/abc", tmp_path, SETTINGS)
+
+    assert result.success
+    assert calls == [("yt_dlp", None)]
 
 
 def test_instagram_cookie_file_is_not_used_for_other_sites() -> None:

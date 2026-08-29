@@ -45,6 +45,32 @@ def classify_download_failure(
             "too_large",
         )
 
+    if _contains(
+        error,
+        "read-only file system",
+        "permission denied",
+        "no space left",
+        "disk full",
+        "database",
+        "traceback",
+    ):
+        return FailureNotice(
+            "The download failed because of a server configuration problem. Please try again later.",
+            "server_configuration_error",
+            True,
+        )
+    if _contains(error, "instagram_authentication_expired"):
+        return FailureNotice(
+            "Instagram authentication has expired on the bot server. The administrator has been notified. Please try again later.",
+            "instagram_authentication_expired",
+            True,
+        )
+    if _contains(error, "instagram_authentication_unavailable"):
+        return FailureNotice(
+            "Instagram authentication is unavailable on the bot server. The administrator has been notified. Please try again later.",
+            "instagram_authentication_unavailable",
+            True,
+        )
     if _contains(error, "age-restricted", "age restricted", "confirm your age"):
         return FailureNotice("This video is age-restricted and cannot be downloaded by this bot.", "age_restricted")
     if _contains(
@@ -118,11 +144,7 @@ def classify_download_failure(
         "ffmpeg",
         "postprocess",
         "post-process",
-        "permission denied",
-        "no space left",
         "disk",
-        "database",
-        "traceback",
     ):
         return FailureNotice(
             "The download failed because of a technical problem on our side. We have been notified.",
